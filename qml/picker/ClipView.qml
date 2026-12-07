@@ -162,7 +162,15 @@ Item {
         }
     }
 
-    function startEdit() { if (current && current.kind === "text" && !(current.secret && masked)) preview.startEdit() }
+    function openImage(action) {
+        if (current && store.openImage(current.id, action)) done()
+    }
+
+    function startEdit() {
+        if (!current) return
+        if (current.kind === "image") openImage("edit")
+        else if (current.kind === "text" && !(current.secret && masked)) preview.startEdit()
+    }
     function saveEdit(text) {
         const id = store.addText(text)
         if (id !== "") { selectedId = id; store.use(id, "copy") }
@@ -215,6 +223,10 @@ Item {
             out.push({ key: "edit", label: "Edit", keys: "Ctrl+E" })
             out.push({ key: "transforms", label: "Transform ›", keys: "→" })
         }
+        if (c.kind === "image") {
+            if (store.imageApps.edit) out.push({ key: "edit", label: "Edit in Omasnap", keys: "Ctrl+E" })
+            if (store.imageApps.view.includes(c.mime)) out.push({ key: "view", label: "View", keys: "" })
+        }
         if (k === "link") out.push({ key: "open", label: "Open the link", keys: "Alt+Enter" })
         if (k === "files") out.push({ key: "open", label: "Show the folder", keys: "Alt+Enter" })
         if (c.secret) out.push({ key: "reveal", label: masked ? "Show secrets" : "Hide secrets", keys: "Ctrl+H" })
@@ -224,6 +236,7 @@ Item {
 
     function openMenu() {
         if (!current) return
+        if (current.kind === "image") store.refreshImageApps()
         transforms = false
         menuOpen = true
     }
@@ -242,6 +255,7 @@ Item {
         else if (key === "down" && current) store.movePin(current.id, 1)
         else if (key === "mark" && current) toggleMark(current.id)
         else if (key === "edit") startEdit()
+        else if (key === "view") openImage("view")
         else if (key === "open") openSelected()
         else if (key === "reveal") revealed = !revealed
         else if (key === "delete") removeSelected()

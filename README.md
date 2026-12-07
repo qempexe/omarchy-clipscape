@@ -37,6 +37,8 @@ Omarchy keeps a clipboard history on **Super+Ctrl+V**: a list you can search, th
 
 The pane beside the list shows the whole of the selected clip. **Ctrl+E** turns a text clip into a field you can change; **Ctrl+Enter** keeps the edit as a new clip and puts it on the clipboard, and the original stays as it was.
 
+For an image clip, **Ctrl+E** and **Edit in Omasnap** in the **Ctrl+K** menu open the image in Omasnap when it’s installed. **View** uses the desktop’s default app for that format (via PyGObject when installed), with Omaview as a fallback. If there’s no app for an action, the menu leaves it out. Opening an image leaves the clipboard alone; use **Ctrl+C** in Omasnap to copy the edited PNG.
+
 ### Actions, transforms and marking
 
 ![The actions menu, the transforms and two marked clips](screenshots/actions.png)
@@ -72,7 +74,7 @@ The first time it runs, it brings in the history Omarchy already kept, pictures 
 | Ctrl+R | name a pinned clip |
 | Ctrl+↑ Ctrl+↓ | move a pinned clip up or down |
 | Ctrl+Space | mark; Enter then pastes all marked clips together |
-| Ctrl+E | edit, then Ctrl+Enter keeps it |
+| Ctrl+E | edit text inline, or open an image in Omasnap |
 | Ctrl+H | show or hide secrets |
 | Tab, Shift+Tab | next or previous filter |
 | Delete | delete the clip (or the marked ones) |
