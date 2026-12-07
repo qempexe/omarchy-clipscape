@@ -116,7 +116,11 @@ Item {
     }
 
     // the folder, private, before anything is read or written
-    Component.onCompleted: { mkdir.running = true; reap.running = true }
+    Component.onCompleted: {
+        mkdir.running = true
+        reap.running = true
+        refreshImageApps()
+    }
     Process {
         id: mkdir
         command: ["sh", "-c", 'umask 077; mkdir -p "$1/images" && chmod 700 "$1" "$1/images"', "sh", root.stateDir]
@@ -251,22 +255,57 @@ Item {
     Timer { id: gcTimer; interval: 4000; onTriggered: if (!root.saving) gcProc.running = true; else restart() }
     Process { id: gcProc; command: ["python3", root.helper, "gc"] }
 
-    // ---- putting a clip back --------------------------------------------------------
+    // ---- clipboard and image actions ------------------------------------------------
+    property var imageApps: ({ edit: false, view: [] })
+    function refreshImageApps() { imageAppsProc.running = true }
+    Process {
+        id: imageAppsProc
+        command: ["python3", root.helper, "image-apps"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let apps
+                try { apps = JSON.parse(text) } catch (e) { return }
+                if (JSON.stringify(apps) !== JSON.stringify(root.imageApps)) root.imageApps = apps
+            }
+        }
+    }
+
     property var jobs: []
-    function queue(args) {
-        jobs = jobs.concat([args])
+    function queue(args, failureMessage = "") {
+        jobs = jobs.concat([{ args, failureMessage }])
         if (!saving) runJobs()
     }
     function runJobs() {
         if (jobProc.running || jobs.length === 0 || saving) return
         const q = jobs.slice()
-        jobProc.command = ["python3", helper].concat(q.shift())
+        const job = q.shift()
+        jobProc.command = ["python3", helper].concat(job.args)
+        jobProc.failureMessage = job.failureMessage
         jobs = q
         jobProc.running = true
     }
     Process {
         id: jobProc
-        onExited: Qt.callLater(root.runJobs)
+        property string failureMessage: ""
+        onExited: function(code) {
+            // Exit code 3 means the app is no longer available.
+            if (code !== 0 && code !== 3 && failureMessage)
+                Quickshell.execDetached(["omarchy-notification-send", "Clipscape", failureMessage])
+            Qt.callLater(root.runJobs)
+        }
+    }
+
+    function openImage(id, action) {
+        const c = byId(id)
+        if (!c || c.kind !== "image") return false
+        if (action === "edit") {
+            if (!imageApps.edit) return false
+            queue(["open-image", id, action], "Could not open the image in Omasnap")
+        } else {
+            if (action !== "view" || !imageApps.view.includes(c.mime)) return false
+            queue(["open-image", id, action], "Could not open the image")
+        }
+        return true
     }
 
     // how: "copy" only, "paste" with Paste with, or "type" (types it out)

@@ -10,6 +10,10 @@
       Puts clip ID from history.json back on the clipboard, and with --paste presses the
       keys that paste it into the window that has focus: shift-insert, ctrl-v,
       ctrl-shift-v, or type (types the text out).
+  clipscape image-apps
+      Prints image action availability as JSON.
+  clipscape open-image ID edit|view
+      Opens a stored image in Omasnap or the desktop image app without changing the clipboard.
   clipscape gc
       Deletes pictures in the images folder that history.json no longer mentions.
   clipscape import
@@ -24,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -42,6 +47,7 @@ EXT_OF = dict(IMAGE_TYPES)
 TEXT_TYPES = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"]
 IMAGE_NAME = re.compile(r"^[0-9a-f]{64}\.(png|jpg|webp|gif|bmp|tiff)$")
 MAX_HISTORY_FILE = 256 * 1024 * 1024
+NO_IMAGE_APP = 3
 
 
 def now_ms():
@@ -309,10 +315,72 @@ def clear_later(seconds, digest):
         os._exit(0)
 
 
-def copy(clip_id, keys, clear_after):
-    if not re.match(r"^[a-z0-9-]{1,40}$", clip_id or ""):
+def valid_clip_id(clip_id):
+    return re.fullmatch(r"[a-z0-9-]{1,40}", clip_id or "") is not None
+
+
+def find_clip(clip_id):
+    return next((c for c in read_history() if isinstance(c, dict) and c.get("id") == clip_id), None)
+
+
+def desktop_image_api():
+    # Optional: the named Omarchy apps still work without PyGObject.
+    try:
+        from gi.repository import Gio, GLib
+    except ImportError:
+        return None, None
+    return Gio, GLib
+
+
+def image_apps():
+    gio, _ = desktop_image_api()
+    fallback = shutil.which("omaview") is not None
+    view = [mime for mime, _ in IMAGE_TYPES
+            if fallback or (gio is not None and gio.AppInfo.get_default_for_type(mime, False) is not None)]
+    print(json.dumps({"edit": shutil.which("omasnap") is not None, "view": view}))
+    return 0
+
+
+def launch_image_app(app, flag, path):
+    try:
+        subprocess.Popen([app, flag, path], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except FileNotFoundError:
+        return NO_IMAGE_APP
+    except OSError:
+        return 1
+    return 0
+
+
+def open_image(clip_id, action):
+    if not valid_clip_id(clip_id) or action not in ("edit", "view"):
         return 2
-    clip = next((c for c in read_history() if isinstance(c, dict) and c.get("id") == clip_id), None)
+    clip = find_clip(clip_id)
+    if clip is None or clip.get("kind") != "image" or not image_path_ok(clip.get("path")):
+        return 1
+    path = clip["path"]
+    if action == "edit":
+        return launch_image_app("omasnap", "--file", path)
+
+    mime = clip.get("mime")
+    if not isinstance(mime, str) or mime not in EXT_OF:
+        mime = "image/png"
+    gio, glib = desktop_image_api()
+    viewer = gio.AppInfo.get_default_for_type(mime, False) if gio is not None else None
+    if viewer is not None:
+        try:
+            if viewer.launch([gio.File.new_for_path(path)], None):
+                return 0
+        except glib.Error:
+            pass
+    result = launch_image_app("omaview", "open", path)
+    return 1 if viewer is not None and result == NO_IMAGE_APP else result
+
+
+def copy(clip_id, keys, clear_after):
+    if not valid_clip_id(clip_id):
+        return 2
+    clip = find_clip(clip_id)
     if clip is None:
         return 1
     typed = None
@@ -466,6 +534,10 @@ def main(argv):
         if keys not in ("", "type") and keys not in KEYS:
             keys = ""
         return copy(pos[0], keys, number(flags.get("clear-after"), 0, 600, 0))
+    if cmd == "open-image" and len(pos) == 2:
+        return open_image(pos[0], pos[1])
+    if cmd == "image-apps":
+        return image_apps()
     if cmd == "gc":
         return gc()
     if cmd == "import":

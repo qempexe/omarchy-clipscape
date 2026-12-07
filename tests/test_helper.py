@@ -8,11 +8,45 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPER = os.path.join(ROOT, "bin", "clipscape")
+
+IMAGE_APP = '''#!/bin/bash
+out="$HOME/clip/${0##*/}.args"
+printf '%s\\n' "$@" > "$out.tmp"
+mv "$out.tmp" "$out"
+'''
+
+DESKTOP_API = '''
+import os
+
+class GLib:
+    class Error(Exception):
+        pass
+
+class Viewer:
+    def launch(self, files, context):
+        if os.environ.get("TEST_VIEWER_FAIL"):
+            raise GLib.Error()
+        with open(os.path.join(os.environ["HOME"], "clip", "desktop.args"), "w") as f:
+            f.write(files[0])
+        return True
+
+class Gio:
+    class AppInfo:
+        @staticmethod
+        def get_default_for_type(mime, must_support_uris):
+            return Viewer() if mime == os.environ.get("TEST_VIEWER_MIME") else None
+
+    class File:
+        @staticmethod
+        def new_for_path(path):
+            return path
+'''
 
 FAKES = {
     # the clipboard is $HOME/clip/data[.<type>], its types in $HOME/clip/types
@@ -31,6 +65,8 @@ cat "$f"
     "wl-copy": '#!/bin/bash\nD="$HOME/clip"; echo "wl-copy $*" >> "$D/log"\n[[ $1 == --clear ]] && exit 0\ncat > "$D/copied"\n',
     "wtype": '#!/bin/bash\nD="$HOME/clip"; if [[ $1 == - ]]; then echo "wtype - $(cat)" >> "$D/log"; else echo "wtype $*" >> "$D/log"; fi\n',
     "hyprctl": '#!/bin/bash\ncat "$HOME/clip/app" 2>/dev/null || echo \'{"class": ""}\'\n',
+    "omasnap": IMAGE_APP,
+    "omaview": IMAGE_APP,
 }
 
 
@@ -55,6 +91,12 @@ class Helper(unittest.TestCase):
             with open(p, "w") as f:
                 f.write(body)
             os.chmod(p, 0o755)
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
+        gi = os.path.join(self.home, "gi")
+        os.makedirs(gi)
+        open(os.path.join(gi, "__init__.py"), "w").close()
+        with open(os.path.join(gi, "repository.py"), "w") as f:
+            f.write(DESKTOP_API)
         self.state = os.path.join(self.home, ".local", "state", "omarchy-clipscape")
         self.images = os.path.join(self.state, "images")
 
@@ -66,7 +108,8 @@ class Helper(unittest.TestCase):
             f.write(data)
 
     def run_helper(self, *args, env=None, stdin=""):
-        e = {"HOME": self.home, "PATH": self.bin + ":/usr/bin:/bin", "LANG": "C.UTF-8"}
+        e = {"HOME": self.home, "PATH": self.bin + ":/usr/bin:/bin", "LANG": "C.UTF-8",
+             "PYTHONPATH": self.home}
         e.update(env or {})
         return subprocess.run(["python3", HELPER] + list(args), env=e, input=stdin.encode(),
                               capture_output=True, timeout=30)
@@ -196,6 +239,72 @@ class Helper(unittest.TestCase):
         self.history([])
         self.assertEqual(self.run_helper("copy", "../../x").returncode, 2)
         self.assertEqual(self.run_helper("copy", "nope").returncode, 1)
+
+    def test_open_selected_image_without_copying(self):
+        selected = os.path.join(self.images, "a" * 64 + ".png")
+        newer = os.path.join(self.images, "b" * 64 + ".png")
+        self.history([{"id": "newer", "kind": "image", "path": newer},
+                      {"id": "selected", "kind": "image", "path": selected}])
+        for path in (selected, newer):
+            with open(path, "wb") as f:
+                f.write(png(1, 1))
+
+        desktop_fails = {"TEST_VIEWER_MIME": "image/png", "TEST_VIEWER_FAIL": "1"}
+        for action, app, flag in (("edit", "omasnap", "--file"), ("view", "omaview", "open")):
+            with self.subTest(action=action):
+                self.assertEqual(self.run_helper("open-image", "selected", action, env=desktop_fails).returncode, 0)
+                path = os.path.join(self.clip, app + ".args")
+                deadline = time.monotonic() + 2
+                while not os.path.exists(path) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                with open(path) as f:
+                    self.assertEqual(f.read().splitlines(), [flag, selected])
+        self.assertEqual(self.log(), "", "opening an image does not read or change the clipboard")
+
+    def test_image_actions_follow_desktop_availability_per_format(self):
+        for app in ("omasnap", "omaview"):
+            os.unlink(os.path.join(self.bin, app))
+        env = {"PATH": self.bin, "TEST_VIEWER_MIME": "image/tiff"}
+        self.assertEqual(json.loads(self.run_helper("image-apps", env=env).stdout),
+                         {"edit": False, "view": ["image/tiff"]})
+
+        path = os.path.join(self.images, "a" * 64 + ".tiff")
+        self.history([{"id": "selected", "kind": "image", "path": path, "mime": "image/tiff"}])
+        open(path, "wb").close()
+        self.assertEqual(self.run_helper("open-image", "selected", "view", env=env).returncode, 0)
+        with open(os.path.join(self.clip, "desktop.args")) as f:
+            self.assertEqual(f.read(), path)
+        self.assertEqual(self.run_helper("open-image", "selected", "edit", env=env).returncode, 3)
+
+        no_apps = {"PATH": self.bin}
+        self.assertEqual(json.loads(self.run_helper("image-apps", env=no_apps).stdout),
+                         {"edit": False, "view": []})
+        self.assertEqual(self.run_helper("open-image", "selected", "view", env=no_apps).returncode, 3)
+        self.assertEqual(self.log(), "")
+
+    def test_omaview_makes_all_supported_formats_available(self):
+        apps = json.loads(self.run_helper("image-apps").stdout)
+        self.assertTrue(apps["edit"])
+        self.assertEqual(apps["view"], ["image/png", "image/jpeg", "image/webp", "image/gif",
+                                       "image/bmp", "image/tiff"])
+
+    def test_open_image_rejects_unsafe_or_missing_entries(self):
+        outside = os.path.join(self.home, "outside.png")
+        symlink = os.path.join(self.images, "a" * 64 + ".png")
+        missing = os.path.join(self.images, "b" * 64 + ".png")
+        self.history([{"id": "outside", "kind": "image", "path": outside},
+                      {"id": "symlink", "kind": "image", "path": symlink},
+                      {"id": "missing", "kind": "image", "path": missing},
+                      {"id": "text", "kind": "text", "text": "hello"}])
+        with open(outside, "wb") as f:
+            f.write(png(1, 1))
+        os.symlink(outside, symlink)
+        for clip_id in ("outside", "symlink", "missing", "text", "unknown"):
+            with self.subTest(clip_id=clip_id):
+                self.assertEqual(self.run_helper("open-image", clip_id, "edit").returncode, 1)
+        self.assertEqual(self.run_helper("open-image", "../../x", "view").returncode, 2)
+        self.assertEqual(self.run_helper("open-image", "text", "unknown").returncode, 2)
+        self.assertEqual(os.listdir(self.clip), [])
 
     # ---- tidying -------------------------------------------------------------------------
     def test_gc_deletes_only_unused_pictures(self):
