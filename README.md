@@ -74,7 +74,7 @@ The first time it runs, it brings in the history Omarchy already kept, pictures 
 | Ctrl+R | name a pinned clip |
 | Ctrl+↑ Ctrl+↓ | move a pinned clip up or down |
 | Ctrl+Space | mark; Enter then pastes all marked clips together |
-| Ctrl+E | edit text inline, or open an image in Omasnap |
+| Ctrl+E | edit text, then Ctrl+Enter keeps it or edit an image in Omasnap |
 | Ctrl+H | show or hide secrets |
 | Tab, Shift+Tab | next or previous filter |
 | Delete | delete the clip (or the marked ones) |
